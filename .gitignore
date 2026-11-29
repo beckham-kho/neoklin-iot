@@ -1,0 +1,11 @@
+neoklin-firmware/src/config.h
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+serviceAccountKey.json
+google-services.json
+GoogleService-Info.plist
+neoklin-infra/mosquitto/passwd
+neoklin-infra/mosquitto/certs/
