@@ -1,6 +1,8 @@
-# Kontrak MQTT v1.1
+# Kontrak MQTT v1.2
 
 Acuan bersama untuk firmware ESP32, backend Go, dan aplikasi. Ubah dokumen ini lebih dulu sebelum mengubah kode.
+
+Perubahan dari v1.1: field `code` (kode struk 4 karakter) pada status dan pada perintah `reserve`, `ready`, `courtesy`; aturan format `ref` per percobaan pemenuhan.
 
 ## Penamaan
 
@@ -33,6 +35,7 @@ Dikirim tiap 5 detik dan setiap ada perubahan state. Saat ESP32 terputus tak waj
   "reservable": false,
   "payable": false,
   "speed": 20,
+  "code": "7K3Q",
   "ts": 1764400000
 }
 ```
@@ -47,9 +50,24 @@ Dikirim tiap 5 detik dan setiap ada perubahan state. Saat ESP32 terputus tak waj
 | reservable | boolean | `true` jika state INITIAL dan tanpa error |
 | payable | boolean | `true` saat RESERVED (menunggu pembayaran) |
 | speed | number | Faktor percepatan simulasi. 1 = waktu nyata |
+| code | string | Kode struk pesanan yang sedang dilayani. String kosong jika tidak ada |
 | ts | number | Epoch detik (UTC) bila NTP tersinkron, jika belum maka detik sejak boot |
 
-Catatan `remain`: dengan `speed` 20, waktu yang tampil turun 20 detik tiap detik nyata. Aplikasi cukup menampilkan angka ini apa adanya sebagai "sisa waktu mesin". Antara dua pesan status, aplikasi boleh menurunkan hitungan sendiri dengan laju `speed` detik per detik.
+Catatan `remain`: dengan `speed` 20, waktu yang tampil turun 20 detik tiap detik nyata. Antara dua pesan status, aplikasi boleh menurunkan hitungan sendiri dengan laju `speed` detik per detik.
+
+## Kode struk (`code`)
+
+Empat karakter terakhir dari `receipt_code` pesanan (contoh: `LD-7K3Q` → `7K3Q`). ESP32 menampilkannya di OLED, rata kanan pada baris state, selama mesin RESERVED, READY, berjalan, ERROR, dan END.
+
+Tujuannya verifikasi visual: pelanggan memastikan berada di mesin yang benar, dan petugas mencocokkan mesin dengan pesanan hanya dengan melihat layar.
+
+Aturan:
+
+- Format: 1 sampai 4 karakter, huruf A-Z (huruf kecil diubah ke besar oleh firmware) dan angka 0-9.
+- **Bukan kredensial.** Kode terlihat oleh siapa pun yang melihat layar mesin dan ikut terkirim di status yang retained. Jangan pernah menurunkannya dari `access_token`, dan jangan dipakai sebagai bukti kepemilikan pesanan. Pembuktian tetap lewat `access_token` dan `receipt_code` lengkap di backend.
+- Diset saat `reserve` atau `ready`. Jika `ready` datang untuk mesin RESERVED dan keduanya membawa `code` yang berbeda, perintah ditolak (`CMD_REJECTED`). Ini mencegah pembayaran pelanggan A menyalakan mesin yang dikunci untuk pelanggan B.
+- Jika `ready` tidak membawa `code` pada mesin RESERVED, kode dari reservasi dipertahankan.
+- Dihapus saat mesin kembali ke INITIAL (reset, reservasi kedaluwarsa, atau kembali otomatis setelah END).
 
 ## State
 
@@ -62,7 +80,7 @@ POWEROFF → INITIAL → RESERVED → READY → WASHING → RINSING → SPINNING
 |---|---|
 | POWEROFF | Mesin mati |
 | INITIAL | Siap dipakai |
-| RESERVED | Dikunci untuk satu pelanggan, kedaluwarsa otomatis |
+| RESERVED | Dikunci untuk satu pesanan, kedaluwarsa otomatis |
 | READY | Sudah dibayar, otomatis mulai WASHING setelah 2 detik nyata |
 | WASHING / RINSING / SPINNING | Fase siklus, berjalan otomatis |
 | END | Siklus selesai, otomatis kembali ke INITIAL setelah 15 detik nyata |
@@ -78,27 +96,40 @@ POWEROFF → INITIAL → RESERVED → READY → WASHING → RINSING → SPINNING
 
 Nilai `event` yang dikirim: nama state (`READY`, `WASHING`, dst.), `ERROR_DE1`, `ERROR_UE`, `FIND`, `SPEED`, `SETTINGS`, `CMD_REJECTED`, `DUPLICATE`.
 
+Untuk event `RESERVED` dan `READY`, field `detail` memuat `code` yang berlaku.
+
 Event tidak di-retain dan tidak disimpan ESP32. Event yang terjadi saat mesin offline hilang. Backend perlu merekonsiliasi lewat `status` setelah mesin online lagi.
 
 ## command
 
 ```json
-{ "cmd": "ready", "course": 2, "paid": 10000, "ref": "TRX-001" }
+{ "cmd": "ready", "course": 2, "paid": 10000, "ref": "item42:1", "code": "7K3Q" }
 ```
 
 | cmd | Parameter | Syarat state | Efek |
 |---|---|---|---|
-| reserve | `seconds` (5-600, default 30) | INITIAL | Menjadi RESERVED selama N detik nyata |
-| ready | `course` (1-4), `paid`, `ref` | INITIAL atau RESERVED | Menjadi READY, lalu siklus berjalan otomatis |
-| courtesy | `course`, `ref` | INITIAL atau RESERVED | Sama seperti ready tanpa pembayaran |
-| reset | - | Apa pun | Hentikan operasi, kembali ke INITIAL, error dihapus |
+| reserve | `seconds` (5-600, default 30), `code` | INITIAL | Menjadi RESERVED selama N detik nyata, menampilkan `code` |
+| ready | `course` (1-4), `paid`, `ref`, `code` | INITIAL atau RESERVED | Menjadi READY, lalu siklus berjalan otomatis |
+| courtesy | `course`, `ref`, `code` | INITIAL atau RESERVED | Sama seperti ready tanpa pembayaran |
+| reset | - | Apa pun | Hentikan operasi, kembali ke INITIAL, error dan `code` dihapus |
 | find | - | Apa pun | Layar OLED berkedip 5 detik |
 | speed | `factor` (1-600) | Apa pun | Ubah percepatan simulasi |
 | sim | `action` (lihat bawah) | Sesuai aksi | Simulasi kejadian fisik (khusus mode dev/demo) |
 
-Perintah yang tidak memenuhi syarat ditolak dan ESP32 mengirim event `CMD_REJECTED` berisi alasan.
+Perintah yang tidak memenuhi syarat ditolak dan ESP32 mengirim event `CMD_REJECTED` berisi alasan, termasuk bila `code` tidak valid atau tidak cocok dengan reservasi.
 
-`ref` dipakai untuk idempotensi: perintah dengan `ref` yang sama dengan perintah terakhir yang diterima akan diabaikan dan dibalas event `DUPLICATE`. Firmware hanya mengingat satu `ref` terakhir, jadi pengecekan penuh tetap tugas backend.
+### Format `ref`
+
+`ref` mewakili satu **percobaan pemenuhan** satu item pesanan, dibentuk dari ID item dan nomor percobaan:
+
+```
+item42:1     percobaan pertama untuk item 42
+item42:2     percobaan kedua (setelah dipindah ke mesin lain)
+```
+
+Perintah yang diulang karena tidak ada balasan memakai `ref` yang sama. Pemindahan ke mesin lain memakai nomor percobaan baru, sehingga tidak dianggap duplikat. Firmware hanya mengingat satu `ref` terakhir dan mengabaikan perintah dengan `ref` yang sama (event `DUPLICATE`). Penjaga utama ada di backend lewat unique constraint.
+
+`ref` hanya wajib untuk `reserve`, `ready`, dan `courtesy`. Perintah yang aman diulang (`reset`, `find`, `speed`, `sim`) boleh tanpa `ref`.
 
 ### Aksi `sim`
 

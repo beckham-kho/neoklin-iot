@@ -32,6 +32,7 @@ String errorCode = "ERROR_NO";
 long phaseRemain = 0;
 int speedFactor = 20;
 String lastRef = "";
+String orderCode = "";
 
 int washMin[4] = {10, 15, 20, 8};
 int rinseMin[4] = {3, 3, 4, 3};
@@ -117,6 +118,7 @@ String buildStatus(bool online) {
   doc["reservable"] = (state == ST_INITIAL && errorCode == "ERROR_NO");
   doc["payable"] = (state == ST_RESERVED);
   doc["speed"] = speedFactor;
+  doc["code"] = orderCode;
   doc["ts"] = nowTs();
   String out;
   serializeJson(doc, out);
@@ -244,9 +246,23 @@ void applySettings(JsonDocument &doc) {
   publishEvent("SETTINGS", "S", "updated");
 }
 
+bool validCode(const String &c) {
+  if (c.length() == 0) return true;
+  if (c.length() > 4) return false;
+  for (unsigned int i = 0; i < c.length(); i++) {
+    char ch = c[i];
+    bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+    if (!ok) return false;
+  }
+  return true;
+}
+
 void handleCommand(JsonDocument &doc) {
   String cmd = doc["cmd"] | "";
   String ref = doc["ref"] | "";
+  String code = doc["code"] | "";
+  code.trim();
+  code.toUpperCase();
 
   if (ref.length() > 0 && ref == lastRef) {
     publishEvent("DUPLICATE", "E", cmd + " ref " + ref);
@@ -261,11 +277,16 @@ void handleCommand(JsonDocument &doc) {
       reject(cmd, "mesin tidak siap, state " + String(stateName(state)));
     } else if (c < 1 || c > 4) {
       reject(cmd, "course harus 1-4");
+    } else if (!validCode(code)) {
+      reject(cmd, "code harus 1-4 karakter A-Z atau 0-9");
+    } else if (state == ST_RESERVED && code.length() > 0 && orderCode.length() > 0 && code != orderCode) {
+      reject(cmd, "code " + code + " tidak cocok dengan reservasi " + orderCode);
     } else {
       course = c;
       readyAt = millis();
+      if (code.length() > 0) orderCode = code;
       int paid = doc["paid"] | 0;
-      changeState(ST_READY, "course " + String(c) + " paid " + String(paid) + " ref " + ref);
+      changeState(ST_READY, "course " + String(c) + " paid " + String(paid) + " ref " + ref + " code " + orderCode);
       accepted = true;
     }
   } else if (cmd == "reserve") {
@@ -274,12 +295,16 @@ void handleCommand(JsonDocument &doc) {
     if (sec > 600) sec = 600;
     if (state != ST_INITIAL) {
       reject(cmd, "mesin tidak tersedia, state " + String(stateName(state)));
+    } else if (!validCode(code)) {
+      reject(cmd, "code harus 1-4 karakter A-Z atau 0-9");
     } else {
       reserveUntil = millis() + (unsigned long)sec * 1000UL;
-      changeState(ST_RESERVED, "seconds " + String(sec));
+      orderCode = code;
+      changeState(ST_RESERVED, "seconds " + String(sec) + " code " + code);
       accepted = true;
     }
   } else if (cmd == "reset") {
+    orderCode = "";
     course = 0;
     errorCode = "ERROR_NO";
     phaseRemain = 0;
@@ -358,6 +383,9 @@ void drawMain() {
 
   display.setFont(u8g2_font_10x20_tf);
   display.drawStr(0, 34, stateName(state));
+  if (orderCode.length() > 0) {
+    display.drawStr(128 - display.getStrWidth(orderCode.c_str()), 34, orderCode.c_str());
+  }
 
   display.setFont(u8g2_font_6x12_tf);
   long r = remainingTotal();
@@ -428,11 +456,13 @@ void machineLoop() {
   }
 
   if (state == ST_RESERVED && (long)(now - reserveUntil) >= 0) {
+    orderCode = "";
     changeState(ST_INITIAL, "reserve expired");
   }
 
   if (state == ST_END && now - endAt >= 15000) {
     course = 0;
+    orderCode = "";
     changeState(ST_INITIAL, "auto return");
   }
 
