@@ -7,5 +7,5 @@ neoklin-firmware/src/config.h
 serviceAccountKey.json
 google-services.json
 GoogleService-Info.plist
-neoklin-infra/mosquitto/passwd
-neoklin-infra/mosquitto/certs/
+infra/mosquitto/passwd
+infra/mosquitto/certs/
