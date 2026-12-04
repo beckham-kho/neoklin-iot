@@ -84,22 +84,22 @@ INSERT INTO machines (outlet_code, machine_code) VALUES ($1, $2)
 ON CONFLICT (outlet_code, machine_code) DO UPDATE SET outlet_code = EXCLUDED.outlet_code
 RETURNING id`
 
-func (s *Store) InsertEvent(ctx context.Context, outlet, machine string, ev Event) (bool, error) {
+func (s *Store) InsertEvent(ctx context.Context, outlet, machine string, ev Event) (int64, bool, error) {
 	var machineID int64
 	if err := s.pool.QueryRow(ctx, ensureMachineSQL, outlet, machine).Scan(&machineID); err != nil {
-		return false, err
+		return 0, false, err
 	}
 	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO machine_events (machine_id, event, type, detail, device_ts)
 		 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
 		machineID, ev.Event, ev.Type, ev.Detail, ev.TS)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	return tag.RowsAffected() == 1, nil
+	return machineID, tag.RowsAffected() == 1, nil
 }
 
-const machineColumns = `outlet_code, machine_code, name, online, state, course, remain, error, code, speed, reservable, payable, last_seen, updated_at`
+const machineColumns = `id, outlet_code, machine_code, name, online, state, course, remain, error, code, speed, reservable, payable, last_seen, updated_at`
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -107,7 +107,7 @@ type scanner interface {
 
 func scanMachine(row scanner) (Machine, error) {
 	var m Machine
-	err := row.Scan(&m.Outlet, &m.Machine, &m.Name, &m.Online, &m.State, &m.Course, &m.Remain,
+	err := row.Scan(&m.ID, &m.Outlet, &m.Machine, &m.Name, &m.Online, &m.State, &m.Course, &m.Remain,
 		&m.Error, &m.Code, &m.Speed, &m.Reservable, &m.Payable, &m.LastSeen, &m.UpdatedAt)
 	if err != nil {
 		return m, err

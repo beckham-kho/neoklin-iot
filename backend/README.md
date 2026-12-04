@@ -1,97 +1,113 @@
-# Backend Laundry IoT, Tahap 1
+# Backend Laundry IoT, Tahap 2
 
-Mendengarkan status dan event mesin lewat MQTT, menyimpannya ke PostgreSQL, dan menyediakan endpoint baca.
+Tahap 1: mendengarkan status dan event mesin lewat MQTT dan menyimpannya ke PostgreSQL.
+Tahap 2 (ini): mengirim perintah ke mesin dengan pola outbox, termasuk konfirmasi hasilnya.
 
-Belum ada: pesanan, pembayaran, login, WebSocket, dan pengiriman perintah ke mesin. Semuanya masuk tahap berikutnya.
+Belum ada: pesanan, pembayaran, login pengguna, WebSocket.
 
 ## Prasyarat
 
-- Go 1.22 atau lebih baru (go.dev/dl)
+- Go 1.22 atau lebih baru
 - Docker Desktop
+- Opsional: Python 3 dan `pip install "paho-mqtt>=2.0"` untuk simulator mesin
+- Opsional: ekstensi VS Code "REST Client" untuk file `tools/requests.http`
 
 ## Menjalankan
-
-Dari akar repositori:
 
 ```bash
 cd infra
 docker compose up -d
-```
 
-Lalu:
-
-```bash
-cd backend
+cd ../backend
 go mod tidy
 go run ./cmd/api
 ```
 
-`go mod tidy` cukup dijalankan sekali untuk mengunduh dependensi dan membuat `go.sum`.
+PostgreSQL di Docker memakai port 5433 di komputer Anda (bukan 5432) karena port 5432 sering terkunci di Windows. Migrasi database, termasuk `002_commands.sql`, berjalan otomatis saat backend menyala.
 
-Log yang sehat:
+## Konfigurasi
 
-```
-migrasi database selesai
-server berjalan addr=:8080
-terhubung ke broker MQTT url=tcp://localhost:1883
-subscribe topic=laundry/+/+/status
-subscribe topic=laundry/+/+/event
-```
+Semua opsional. Lihat `.env.example`. Backend membaca environment variable, bukan file `.env`.
 
-Migrasi database berjalan otomatis saat backend menyala. Jangan menjalankan dua salinan backend sekaligus: keduanya memakai `MQTT_CLIENT_ID` yang sama dan akan saling memutus.
+| Variabel | Bawaan | Fungsi |
+|---|---|---|
+| HTTP_ADDR | `:8080` | Alamat server |
+| DATABASE_URL | `postgres://laundry:laundry@localhost:5433/laundry?sslmode=disable` | PostgreSQL |
+| MQTT_URL | `tcp://localhost:1883` | Broker |
+| MQTT_CLIENT_ID | `laundry-backend` | Jangan jalankan dua salinan sekaligus |
+| OFFLINE_AFTER | `20s` | Mesin tanpa status selama ini ditandai offline |
+| API_KEY | `dev-key` | Kunci untuk semua endpoint perintah (header `X-API-Key`) |
+| DEV_ENDPOINTS | `true` | Mengaktifkan endpoint `/dev/...` |
+| COMMAND_TTL | `60s` | Perintah yang belum terkirim sebelum waktu ini kedaluwarsa |
+| CONFIRM_TIMEOUT | `15s` | Perintah terkirim tanpa konfirmasi mesin menjadi `unconfirmed` |
 
-## Konfigurasi (environment variable)
-
-Semua opsional, nilai bawaan cocok dengan `docker-compose.yml`. Lihat `.env.example`.
-
-| Variabel | Bawaan |
-|---|---|
-| HTTP_ADDR | `:8080` |
-| DATABASE_URL | `postgres://laundry:laundry@localhost:5432/laundry?sslmode=disable` |
-| MQTT_URL | `tcp://localhost:1883` |
-| MQTT_CLIENT_ID | `laundry-backend` |
-| OFFLINE_AFTER | `20s` |
+Sebelum dipasang di server: ganti `API_KEY` dan set `DEV_ENDPOINTS=false`. Backend mencatat peringatan saat keduanya masih bawaan.
 
 ## Endpoint
 
+Baca, tanpa kunci:
+
+| Method | Path |
+|---|---|
+| GET | `/healthz` |
+| GET | `/devices` |
+| GET | `/devices/{outlet}/{machine}` |
+| GET | `/devices/{outlet}/{machine}/events?limit=50` |
+
+Perintah, dengan header `X-API-Key`:
+
 | Method | Path | Isi |
 |---|---|---|
-| GET | `/healthz` | Cek database |
-| GET | `/devices` | Semua mesin |
-| GET | `/devices/{outlet}/{machine}` | Satu mesin |
-| GET | `/devices/{outlet}/{machine}/events?limit=50` | Riwayat event, terbaru dulu (maks 200) |
+| POST | `/devices/{outlet}/{machine}/find` | OLED berkedip |
+| POST | `/devices/{outlet}/{machine}/reset` | Hentikan siklus, kembali INITIAL |
+| GET | `/devices/{outlet}/{machine}/commands` | Riwayat perintah mesin |
+| GET | `/commands/{id}` | Status satu perintah |
 
-Bentuk respons mengikuti gaya LG: `{"resultCode":"0000","result":...}`.
+Khusus pengembangan (`DEV_ENDPOINTS=true`), body JSON:
 
-```bash
-curl localhost:8080/devices
+| Path | Body |
+|---|---|
+| `POST /dev/devices/{o}/{m}/reserve` | `{"seconds":120,"code":"7K3Q","ref":"item1:1:r"}` |
+| `POST /dev/devices/{o}/{m}/ready` | `{"course":1,"paid":10000,"ref":"item1:1","code":"7K3Q"}` |
+| `POST /dev/devices/{o}/{m}/courtesy` | `{"course":1,"ref":"gratis:1"}` |
+| `POST /dev/devices/{o}/{m}/speed` | `{"factor":60}` |
+| `POST /dev/devices/{o}/{m}/sim` | `{"action":"door_open"}` |
+
+`reserve` dan `ready` sengaja berada di `/dev`: pada tahap pesanan, keduanya hanya boleh dipicu oleh alur pembayaran, bukan dipanggil bebas.
+
+## Siklus hidup perintah
+
 ```
+pending -> sending -> sent -> confirmed
+                         \-> rejected      (mesin menolak: CMD_REJECTED)
+                         \-> unconfirmed   (tidak ada konfirmasi dalam CONFIRM_TIMEOUT)
+pending -> expired                         (melewati COMMAND_TTL sebelum terkirim)
+pending -> failed                          (gagal dikirim 5 kali)
+```
+
+Respons API: `202` untuk perintah baru, `200` dengan `"duplicate": true` bila `ref` yang sama dengan isi yang sama dikirim ulang, `409` bila `ref` sama tetapi isi berbeda.
+
+Pemeriksaan di backend sebelum perintah masuk antrean: mesin ada (404), online (409), dan state mendukung perintah itu (409). Pemeriksaan ini memakai status terakhir yang diketahui, jadi mesin tetap pengambil keputusan akhir.
 
 ## Cara menguji
 
-Nyalakan ESP32 dan lihat `/devices`. Tanpa ESP32, kirim pesan dari MQTT Explorer ke topik `laundry/outlet01/machine01/status`:
+Lihat `tools/requests.http` (klik "Send Request" di VS Code), dan kontrak di `docs/mqtt-contract.md`.
 
-```json
-{"online":true,"state":"WASHING","course":1,"remain":1200,"error":"ERROR_NO","reservable":false,"payable":false,"speed":20,"code":"7K3Q","ts":1764580023}
+Tanpa ESP32, jalankan simulator di terminal terpisah:
+
+```bash
+python tools/fake_machine.py --phase 3
 ```
 
-Mesin terdaftar otomatis saat pesan pertamanya diterima. Untuk produksi, pendaftaran mesin sebaiknya oleh pemilik lewat dashboard.
-
-## Perilaku yang perlu diketahui
-
-- Status `online:false` (Last Will dari broker) hanya mengubah penanda online. State terakhir, program, dan sisa waktu tetap tersimpan, karena isi Last Will dibuat saat ESP32 tersambung dan tidak mencerminkan kondisi terakhir.
-- Pengawas di backend menandai mesin offline bila tidak ada status selama `OFFLINE_AFTER`. ESP32 mengirim status tiap 5 detik.
-- Mesin offline selalu dilaporkan `reservable: false`.
-- Sesi MQTT bersifat persisten dan QoS 1, jadi pesan yang dikirim saat backend mati diterima setelah backend menyala lagi (selama broker tidak dibersihkan).
-- Event yang sama (mesin, nama, detail, dan `ts`) hanya disimpan sekali. Sebelum NTP tersinkron, `ts` dari ESP32 berupa detik sejak boot, sehingga dua event identik di detik yang sama setelah restart bisa dianggap duplikat.
+`--phase 3` memperpanjang tiap fase tiga kali lipat supaya ada waktu menyuntikkan error di tengah siklus.
 
 ## Struktur
 
 ```
-cmd/api/                 titik masuk, pengawas offline, server HTTP
-internal/config/         konfigurasi dari environment
-internal/db/             koneksi dan migrasi (migrations/*.sql)
-internal/device/         model, query, dan handler HTTP
-internal/ingest/         pemrosesan pesan MQTT
-internal/mqttx/          koneksi dan subscribe broker
+cmd/api/              titik masuk
+internal/command/     antrean perintah: service, dispatcher, store, http
+internal/device/      model, query, dan handler status mesin
+internal/ingest/      pemrosesan pesan MQTT
+internal/mqttx/       koneksi, subscribe, dan publisher
+internal/db/          koneksi dan migrasi
 ```

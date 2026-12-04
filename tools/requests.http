@@ -1,0 +1,90 @@
+@host = http://localhost:8080
+@key = dev-key
+
+### Daftar mesin
+GET {{host}}/devices
+
+### Riwayat event mesin
+GET {{host}}/devices/outlet01/machine01/events?limit=20
+
+### Daftar perintah mesin
+GET {{host}}/devices/outlet01/machine01/commands
+X-API-Key: {{key}}
+
+### Status satu perintah (ganti 1 dengan id dari respons)
+GET {{host}}/commands/1
+X-API-Key: {{key}}
+
+### Find: OLED berkedip
+POST {{host}}/devices/outlet01/machine01/find
+X-API-Key: {{key}}
+
+### Reset: hentikan siklus, kembali INITIAL
+POST {{host}}/devices/outlet01/machine01/reset
+X-API-Key: {{key}}
+
+### Tanpa API key (harus 401)
+POST {{host}}/devices/outlet01/machine01/find
+
+### [dev] Reserve
+POST {{host}}/dev/devices/outlet01/machine01/reserve
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"seconds": 120, "code": "7K3Q", "ref": "item1:1:r"}
+
+### [dev] Ready
+POST {{host}}/dev/devices/outlet01/machine01/ready
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"course": 1, "paid": 10000, "ref": "item1:1", "code": "7K3Q"}
+
+### [dev] Ready dengan kode salah (harus 409)
+POST {{host}}/dev/devices/outlet01/machine01/ready
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"course": 1, "paid": 10000, "ref": "item9:1", "code": "ZZZZ"}
+
+### [dev] Courtesy (tanpa bayar)
+POST {{host}}/dev/devices/outlet01/machine01/courtesy
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"course": 1, "ref": "gratis:1"}
+
+### [dev] Percepat simulasi
+POST {{host}}/dev/devices/outlet01/machine01/speed
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"factor": 60}
+
+### [dev] Pintu terbuka
+POST {{host}}/dev/devices/outlet01/machine01/sim
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"action": "door_open"}
+
+### [dev] Pintu ditutup
+POST {{host}}/dev/devices/outlet01/machine01/sim
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"action": "door_close"}
+
+### [dev] Beban tidak seimbang (hanya saat SPINNING)
+POST {{host}}/dev/devices/outlet01/machine01/sim
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"action": "unbalance"}
+
+### [dev] Bersihkan error
+POST {{host}}/dev/devices/outlet01/machine01/sim
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{"action": "clear_error"}

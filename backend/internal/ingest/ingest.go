@@ -19,14 +19,19 @@ type rawMessage struct {
 	payload []byte
 }
 
-type Service struct {
-	store *device.Store
-	log   *slog.Logger
-	msgs  chan rawMessage
+type CommandResolver interface {
+	OnEvent(ctx context.Context, machineID int64, ev device.Event)
 }
 
-func New(store *device.Store, log *slog.Logger) *Service {
-	return &Service{store: store, log: log, msgs: make(chan rawMessage, 1024)}
+type Service struct {
+	store    *device.Store
+	resolver CommandResolver
+	log      *slog.Logger
+	msgs     chan rawMessage
+}
+
+func New(store *device.Store, resolver CommandResolver, log *slog.Logger) *Service {
+	return &Service{store: store, resolver: resolver, log: log, msgs: make(chan rawMessage, 1024)}
 }
 
 func (s *Service) OnMessage(_ mqtt.Client, m mqtt.Message) {
@@ -108,13 +113,16 @@ func (s *Service) handleEvent(ctx context.Context, m rawMessage) {
 		ev.Type = "S"
 	}
 
-	inserted, err := s.store.InsertEvent(ctx, m.outlet, m.machine, ev)
+	machineID, inserted, err := s.store.InsertEvent(ctx, m.outlet, m.machine, ev)
 	if err != nil {
 		s.log.Error("simpan event gagal", "err", err)
 		return
 	}
 	if inserted {
 		s.log.Info("event", "outlet", m.outlet, "machine", m.machine, "event", ev.Event, "type", ev.Type, "detail", ev.Detail)
+		if s.resolver != nil {
+			s.resolver.OnEvent(ctx, machineID, ev)
+		}
 	} else {
 		s.log.Debug("event duplikat diabaikan", "event", ev.Event)
 	}

@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"laundry/internal/command"
 	"laundry/internal/config"
 	"laundry/internal/db"
 	"laundry/internal/device"
@@ -30,6 +31,13 @@ func main() {
 func run(log *slog.Logger) error {
 	cfg := config.Load()
 
+	if cfg.APIKey == "dev-key" {
+		log.Warn("API_KEY masih bawaan (dev-key), ganti sebelum dipasang di server")
+	}
+	if cfg.DevEndpoints {
+		log.Warn("DEV_ENDPOINTS aktif: endpoint /dev/... tersedia, matikan di server")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -44,21 +52,27 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("migrasi database selesai")
 
-	store := device.NewStore(pool)
+	deviceStore := device.NewStore(pool)
+	commandStore := command.NewStore(pool)
+	commandSvc := command.NewService(commandStore, deviceStore, cfg.CommandTTL, log)
 
-	svc := ingest.New(store, log)
-	go svc.Run(ctx)
+	ingestSvc := ingest.New(deviceStore, commandSvc, log)
+	go ingestSvc.Run(ctx)
 
-	client, err := mqttx.Connect(cfg, svc.OnMessage, log)
+	client, err := mqttx.Connect(cfg, ingestSvc.OnMessage, log)
 	if err != nil {
 		return err
 	}
 	defer client.Disconnect(250)
 
-	go watchdog(ctx, store, cfg.OfflineAfter, log)
+	dispatcher := command.NewDispatcher(commandStore, mqttx.NewPublisher(client), cfg.ConfirmTimeout, log)
+	go dispatcher.Run(ctx)
+
+	go watchdog(ctx, deviceStore, cfg.OfflineAfter, log)
 
 	mux := http.NewServeMux()
-	device.NewHandler(store).Register(mux)
+	device.NewHandler(deviceStore).Register(mux)
+	command.NewHandler(commandSvc, cfg.APIKey, cfg.DevEndpoints).Register(mux)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

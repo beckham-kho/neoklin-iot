@@ -23,6 +23,7 @@ type Event struct {
 }
 
 type Machine struct {
+	ID         int64      `json:"-"`
 	DeviceID   string     `json:"deviceId"`
 	Outlet     string     `json:"outlet"`
 	Machine    string     `json:"machine"`

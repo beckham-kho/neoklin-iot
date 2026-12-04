@@ -1,8 +1,8 @@
-# Kontrak MQTT v1.2
+# Kontrak MQTT v1.3
 
 Acuan bersama untuk firmware ESP32, backend Go, dan aplikasi. Ubah dokumen ini lebih dulu sebelum mengubah kode.
 
-Perubahan dari v1.1: field `code` (kode struk 4 karakter) pada status dan pada perintah `reserve`, `ready`, `courtesy`; aturan format `ref` per percobaan pemenuhan.
+Perubahan dari v1.2: pembagian lapisan inti dan ekstensi, aturan konfirmasi perintah oleh backend, jaminan yang tidak diberikan mesin, dan aturan `ref` untuk `reserve` dan `ready`.
 
 ## Penamaan
 
@@ -129,7 +129,9 @@ item42:2     percobaan kedua (setelah dipindah ke mesin lain)
 
 Perintah yang diulang karena tidak ada balasan memakai `ref` yang sama. Pemindahan ke mesin lain memakai nomor percobaan baru, sehingga tidak dianggap duplikat. Firmware hanya mengingat satu `ref` terakhir dan mengabaikan perintah dengan `ref` yang sama (event `DUPLICATE`). Penjaga utama ada di backend lewat unique constraint.
 
-`ref` hanya wajib untuk `reserve`, `ready`, dan `courtesy`. Perintah yang aman diulang (`reset`, `find`, `speed`, `sim`) boleh tanpa `ref`.
+`ref` hanya wajib untuk `ready` dan `courtesy`. Untuk `reserve` boleh dikosongkan. Perintah yang aman diulang (`reset`, `find`, `speed`, `sim`) boleh tanpa `ref`.
+
+`reserve` dan `ready` untuk pesanan yang sama **tidak boleh memakai `ref` yang sama**. Firmware mengabaikan perintah yang `ref`-nya sama dengan perintah terakhir yang diterima, sehingga `ready` akan dianggap duplikat dari `reserve`. Contoh: `item42:1:r` untuk `reserve` dan `item42:1` untuk `ready`.
 
 ### Aksi `sim`
 
@@ -172,3 +174,48 @@ Contoh total durasi program 1: 10 + (3×2) + 5 = 21 menit simulasi. Dengan `spee
 | ERROR_UE | Beban tidak seimbang saat spin |
 
 Kode `ERROR_DE2` (kunci pintu) dan `ERROR_WIFI` dicadangkan, belum dipakai.
+
+## Lapisan inti dan ekstensi
+
+Mesin sungguhan (retrofit maupun vendor) tidak wajib memiliki semua kemampuan ESP32 simulasi. Logika bisnis backend hanya boleh bergantung pada lapisan inti.
+
+| Bagian | Lapisan | Catatan |
+|---|---|---|
+| `status`: `online`, `state`, `course`, `remain`, `error` | Inti | Ada di hampir semua mesin pintar |
+| `event`: pergantian state dan error | Inti | Dasar riwayat dan laporan |
+| `ready` (mulai setelah dibayar), `reset` | Inti | Tanpa ini mesin tidak bisa dijual per pemakaian |
+| `find` | Inti, dapat ditiru | Beep, lampu, atau layar |
+| `reserve` | Ekstensi | Penguncian sebaiknya dijaga backend. Mesin yang tidak mengenal reservasi cukup tetap `INITIAL` |
+| `code` dan layar OLED | Ekstensi | Hanya bila mesin punya layar |
+| `settings` | Ekstensi | Sebagian mesin menyimpan program di dirinya sendiri |
+| `speed` dan `sim` | Khusus simulasi | Tidak ada padanannya di mesin asli, hanya lewat endpoint `/dev` |
+| `ts` dari mesin | Ekstensi | Backend memakai waktu terima, bukan `ts` |
+
+Mesin vendor yang memiliki cloud sendiri tidak perlu berbicara MQTT dengan format ini. Cukup buat adapter yang menerjemahkan API vendor ke model data internal (state, remain, error, event).
+
+## Konfirmasi perintah (perilaku backend)
+
+Mesin tidak membalas perintah dengan ID. Backend menyimpulkan hasilnya dari event berikutnya:
+
+| Perintah | Dianggap berhasil bila event | Ditolak bila event |
+|---|---|---|
+| `find` | `FIND` | `CMD_REJECTED` dengan detail `find: ...` |
+| `speed` | `SPEED` | `CMD_REJECTED` |
+| `reset` | `INITIAL` | `CMD_REJECTED` |
+| `reserve` | `RESERVED` | `CMD_REJECTED` |
+| `ready`, `courtesy` | `READY` | `CMD_REJECTED` |
+| `sim door_open` | `ERROR_DE1` | `CMD_REJECTED` |
+| `sim unbalance` | `ERROR_UE` | `CMD_REJECTED` |
+| `sim door_close`, `clear_error` | `WASHING`, `RINSING`, atau `SPINNING` | `CMD_REJECTED` |
+
+Format detail `CMD_REJECTED` wajib `"<cmd>: <alasan>"`, dan `DUPLICATE` wajib `"<cmd> ref <ref>"`. Event `DUPLICATE` dianggap konfirmasi, karena berarti perintah dengan `ref` itu sudah pernah diterapkan.
+
+Ini pencocokan, bukan jaminan. Event yang dihasilkan sendiri oleh mesin (misalnya `INITIAL` saat kembali otomatis) bisa keliru dicocokkan dengan perintah `reset` yang masih menunggu. Versi yang tepat membutuhkan ID perintah (`cid`) yang dikembalikan mesin pada event, dan itu akan menjadi ekstensi di masa depan.
+
+## Jaminan yang tidak diberikan mesin
+
+- Siklus tidak dijamin bertahan setelah mati listrik atau restart. Mesin yang menyala kembali boleh mulai dari `INITIAL`.
+- Event yang terjadi saat mesin offline dapat hilang.
+- Status `reservable` hanya benar pada saat status dikirim.
+
+Karena itu pemulihan menjadi tugas backend: sesi yang tercatat berjalan tetapi mesin kembali `INITIAL` tanpa melewati `END` ditandai terputus dan masuk ke alur klaim.
